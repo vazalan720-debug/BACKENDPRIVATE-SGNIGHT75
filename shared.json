@@ -1,1 +1,25 @@
-{}
+{
+  "Version": "0.75",
+  "SharedVersion": "0.75",
+  "Skins": [],
+  "Colors": [],
+  "Emotes": [],
+  "Footsteps": [],
+  "Animations": [],
+  "VictoryAnimations": [],
+  "DefeatAnimations": [],
+  "Splashes": [],
+  "Banners": [],
+  "Badges": [],
+  "Rarities": [],
+  "Bundles": [],
+  "Offers": [],
+  "Events": [],
+  "Missions": [],
+  "Abilities": [],
+  "StumblePass": {},
+  "Ranked": {},
+  "Tournaments": [],
+  "GameModes": [],
+  "Maps": []
+}
