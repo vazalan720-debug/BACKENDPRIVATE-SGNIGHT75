@@ -1,0 +1,14 @@
+{
+  "name": "stumblenight-backend",
+  "version": "0.75.0",
+  "description": "Backend privado para Stumble Guys 0.75 - StumbleNight",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "mongoose": "^8.5.0"
+  }
+}
