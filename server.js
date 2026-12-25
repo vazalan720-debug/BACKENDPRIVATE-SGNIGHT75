@@ -15,7 +15,7 @@ try { require('dotenv').config(); } catch (e) {
 }
 
 const app = express();
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 // Normaliza barras duplas
 app.use((req, res, next) => {
@@ -36,17 +36,35 @@ const PORT = process.env.PORT || 8080;
 const MONGO_URI = process.env.MONGO_URI || process.env.mongoUri || '';
 const LOGIN_SALT = process.env.LOGIN_SALT || process.env.LoginSalt || 'StumbleNightSalt075';
 const PHOTON_SECRET = process.env.PHOTON_SECRET || 'StumbleNightPhotonSecret075';
-const PUBLIC_URL = process.env.PUBLIC_URL || 'https://backendprivate-sgnight75-production.up.railway.app';
+
+const PUBLIC_URL =
+  process.env.PUBLIC_URL ||
+  (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '') ||
+  'https://backendprivate-sgnight75-production.up.railway.app';
 
 function defaultShared() {
   return {
     Version: '0.75',
     SharedVersion: '0.75',
-    Skins: [],
-    Colors: [],
-    Emotes: [],
-    Animations: [],
-    Footsteps: [],
+    Skins: [
+      { Name: 'SKIN1', Id: 'SKIN1', Rarity: 'Common', Price: 0 },
+      { Name: 'Default', Id: 'SKIN1', Rarity: 'Common', Price: 0 }
+    ],
+    Colors: [
+      { Name: 'COLOR1', Id: 'COLOR1', Rarity: 'Common', Price: 0 }
+    ],
+    Animations: [
+      { Name: 'animation1', Id: 'animation1' }
+    ],
+    Footsteps: [
+      { Name: 'footsteps_smoke', Id: 'footsteps_smoke' }
+    ],
+    Emotes: [
+      { Name: 'emote_cry', Id: 'emote_cry' },
+      { Name: 'emote_hi', Id: 'emote_hi' },
+      { Name: 'emote_gg', Id: 'emote_gg' },
+      { Name: 'emote_haha', Id: 'emote_haha' }
+    ],
     VictoryAnimations: [],
     DefeatAnimations: [],
     Splashes: [],
@@ -59,8 +77,12 @@ function defaultShared() {
     Events: [],
     Missions: [],
     Abilities: [],
-    GameModes: [],
-    Maps: [],
+    GameModes: [
+      { Id: 1, Name: 'Classic', Enabled: true, MinPlayers: 1, MaxPlayers: 32 }
+    ],
+    Maps: [
+      { Id: 1, Name: 'Map1', Enabled: true }
+    ],
     StumblePass: {},
     Ranked: {},
     Tournaments: []
@@ -90,6 +112,16 @@ if (fs.existsSync(sharedPath)) {
 } else {
   console.log('[AVISO] shared.json não encontrado. Usando fallback padrão.');
 }
+
+// Garante definições mínimas caso shared.json venha com arrays vazios
+const fallback = defaultShared();
+if (!Array.isArray(sharedData.Skins) || sharedData.Skins.length === 0) sharedData.Skins = fallback.Skins;
+if (!Array.isArray(sharedData.Colors) || sharedData.Colors.length === 0) sharedData.Colors = fallback.Colors;
+if (!Array.isArray(sharedData.Animations) || sharedData.Animations.length === 0) sharedData.Animations = fallback.Animations;
+if (!Array.isArray(sharedData.Footsteps) || sharedData.Footsteps.length === 0) sharedData.Footsteps = fallback.Footsteps;
+if (!Array.isArray(sharedData.Emotes) || sharedData.Emotes.length === 0) sharedData.Emotes = fallback.Emotes;
+if (!Array.isArray(sharedData.GameModes) || sharedData.GameModes.length === 0) sharedData.GameModes = fallback.GameModes;
+if (!Array.isArray(sharedData.Maps) || sharedData.Maps.length === 0) sharedData.Maps = fallback.Maps;
 
 const memoryUsers = new Map();
 const equippedCosmeticsByUser = new Map();
@@ -225,6 +257,57 @@ function buildBalances(user) {
   ];
 }
 
+function buildUserObject(user, deviceId) {
+  const gems = user.gems ?? 50000;
+  const coins = user.coins ?? 500000;
+  const balances = buildBalances(user);
+  const equipped = getEquipped(deviceId, user.id);
+  const photonJwt = makePhotonJwt(user);
+
+  return {
+    Id: user.id,
+    Username: user.username,
+    Country: user.country,
+    Trophys: user.trophys ?? 1000,
+    Crowns: user.crowns ?? 10,
+    Experience: user.experience ?? 500,
+    Gems: gems,
+    Coins: coins,
+    Banned: !!user.banned,
+    Level: user.level ?? 10,
+    SkillRating: user.skillRating ?? 1000,
+    Balances: balances,
+    balances: balances,
+    AvatarId: 0,
+    BannerId: 0,
+    BadgeId: 0,
+    EmoteId: 0,
+    VictoryAnimationId: 0,
+    DefeatAnimationId: 0,
+    FootstepId: 0,
+    SplashId: 0,
+    StumblePass: {},
+    Ranked: {},
+    PhotonToken: photonJwt,
+    PhotonJwt: photonJwt,
+    photonJwt: photonJwt,
+    EquippedCosmetics: equipped,
+    equippedCosmetics: equipped,
+    Skin: equipped.Skin,
+    Color: equipped.Color,
+    Animation: equipped.Animation,
+    Footsteps: equipped.Footsteps,
+    Emote1: equipped.Emote1,
+    Emote2: equipped.Emote2,
+    Emote3: equipped.Emote3,
+    Emote4: equipped.Emote4,
+    ActionEmote1: equipped.ActionEmote1,
+    ActionEmote2: equipped.ActionEmote2,
+    ActionEmote3: equipped.ActionEmote3,
+    ActionEmote4: equipped.ActionEmote4
+  };
+}
+
 async function handleLogin(req, res) {
   try {
     const body = req.body || {};
@@ -249,57 +332,13 @@ async function handleLogin(req, res) {
     const user = await getOrCreateUser(deviceId, country, nativeId);
     console.log(`[LOGIN OK] ${user.username} (ID ${user.id}) | deviceId=${deviceId} | country=${user.country} | hash=${hash ? 'sim' : 'nao'}`);
 
+    const userObj = buildUserObject(user, deviceId);
     const gems = user.gems ?? 50000;
     const coins = user.coins ?? 500000;
-    const balances = buildBalances(user);
-    const equipped = getEquipped(deviceId, user.id);
-
+    const balances = userObj.Balances;
     const rewardHash = crypto.createHash('sha256').update(String(deviceId) + LOGIN_SALT).digest('hex');
-    const photonJwt = makePhotonJwt(user);
+    const photonJwt = userObj.photonJwt;
     const sharedHash = crypto.createHash('sha256').update(JSON.stringify(sharedData)).digest('hex');
-
-    const userObj = {
-      Id: user.id,
-      Username: user.username,
-      Country: user.country,
-      Trophys: user.trophys ?? 1000,
-      Crowns: user.crowns ?? 10,
-      Experience: user.experience ?? 500,
-      Gems: gems,
-      Coins: coins,
-      Banned: !!user.banned,
-      Level: user.level ?? 10,
-      SkillRating: user.skillRating ?? 1000,
-      Balances: balances,
-      balances: balances,
-      AvatarId: 0,
-      BannerId: 0,
-      BadgeId: 0,
-      EmoteId: 0,
-      VictoryAnimationId: 0,
-      DefeatAnimationId: 0,
-      FootstepId: 0,
-      SplashId: 0,
-      StumblePass: {},
-      Ranked: {},
-      PhotonToken: photonJwt,
-      PhotonJwt: photonJwt,
-      photonJwt: photonJwt,
-      EquippedCosmetics: equipped,
-      equippedCosmetics: equipped,
-      Skin: equipped.Skin,
-      Color: equipped.Color,
-      Animation: equipped.Animation,
-      Footsteps: equipped.Footsteps,
-      Emote1: equipped.Emote1,
-      Emote2: equipped.Emote2,
-      Emote3: equipped.Emote3,
-      Emote4: equipped.Emote4,
-      ActionEmote1: equipped.ActionEmote1,
-      ActionEmote2: equipped.ActionEmote2,
-      ActionEmote3: equipped.ActionEmote3,
-      ActionEmote4: equipped.ActionEmote4
-    };
 
     return res.json({
       id: user.id,
@@ -338,6 +377,31 @@ async function handleLogin(req, res) {
 
 app.post('/user/login/', handleLogin);
 app.post('/user/login', handleLogin);
+
+// Perfil / dados do usuário
+app.get('/user', (req, res) => {
+  const deviceId = req.query.deviceId || req.query.DeviceId || 'default';
+  const equipped = getEquipped(deviceId);
+  const userId = Number(req.query.Id || req.query.id || generateUserId(deviceId));
+  const fakeUser = {
+    id: userId,
+    username: req.query.username || 'Player_' + String(deviceId).slice(0, 6),
+    country: req.query.country || 'BR',
+    trophys: 1000,
+    crowns: 10,
+    experience: 500,
+    gems: 50000,
+    coins: 500000,
+    banned: false,
+    level: 10,
+    skillRating: 1000
+  };
+  const obj = buildUserObject(fakeUser, deviceId);
+  res.json({ User: obj, user: obj, ...obj });
+});
+app.get('/user/me', (req, res) => {
+  res.json({});
+});
 
 // Cosméticos equipados
 app.put('/user-equipped-cosmetics/update', (req, res) => {
@@ -428,56 +492,124 @@ app.get('/shared/*', (req, res) => {
 app.get('/shared.json', (req, res) => res.json(sharedData));
 app.get('/shared', (req, res) => res.json(sharedData));
 
-// Bots / Servers / Matchmaking
+// Bots / Servers / Matchmaking / Lobby
 app.get('/bots', (req, res) => res.json([]));
 app.post('/bots', (req, res) => res.json([]));
 app.get('/servers', (req, res) => res.json([]));
 app.get('/regions', (req, res) => res.json([{ Region: 'br', Name: 'Brazil', Ping: 20 }]));
 app.get('/matchmaking/*', (req, res) => res.json({}));
 app.post('/matchmaking/*', (req, res) => res.json({}));
+app.get('/play', (req, res) => res.json({ PlayView: 'PlayView', Enabled: true }));
+app.get('/lobby', (req, res) => res.json({ Enabled: true }));
+app.get('/game-modes', (req, res) => res.json(sharedData.GameModes || []));
+app.get('/maps', (req, res) => res.json(sharedData.Maps || []));
 
-// Configurações / perfil / lobby
-app.get('/user/config', (req, res) => {
-  res.json({
+// Config / Configuração do usuário / Consent / Update / Feature flags
+const configPayload = () => ({
+  Version: '0.75',
+  GameVersion: '0.75',
+  Maintenance: false,
+  ForceUpdate: false,
+  UpdateRequired: false,
+  UpdateAvailable: false,
+  MatchmakerHost: PUBLIC_URL,
+  LocalizationHost: PUBLIC_URL,
+  BackendHost: PUBLIC_URL,
+  ServerTime: Math.floor(Date.now() / 1000),
+  Features: {},
+  FeatureFlags: {},
+  Flags: {},
+  Config: {},
+  Configs: {},
+  Consent: {
+    Required: false,
+    Accepted: true,
+    NeedsConsent: false,
+    ConsentGiven: true,
+    AgeGateRequired: false
+  },
+  UserConfiguration: {
     Version: '0.75',
     Maintenance: false,
     ForceUpdate: false,
+    UpdateRequired: false,
     MatchmakerHost: PUBLIC_URL,
     LocalizationHost: PUBLIC_URL,
+    BackendHost: PUBLIC_URL,
     Features: {},
+    FeatureFlags: {},
     Flags: {},
-    Config: {}
-  });
+    ConsentRequired: false,
+    ConsentAccepted: true
+  }
 });
-app.get('/user/config/*', (req, res) => res.json({}));
-app.post('/user/config', (req, res) => res.json({}));
-app.get('/user/configuration', (req, res) => res.json({}));
-app.get('/user/configuration/*', (req, res) => res.json({}));
-app.post('/user/configuration', (req, res) => res.json({}));
-app.get('/configuration', (req, res) => res.json({}));
-app.get('/config', (req, res) => res.json({}));
 
+app.get('/user/config', (req, res) => res.json(configPayload()));
+app.get('/user/config/*', (req, res) => res.json(configPayload()));
+app.post('/user/config', (req, res) => res.json(configPayload()));
+app.get('/user/configuration', (req, res) => res.json(configPayload()));
+app.get('/user/configuration/*', (req, res) => res.json(configPayload()));
+app.post('/user/configuration', (req, res) => res.json(configPayload()));
+app.get('/configuration', (req, res) => res.json(configPayload()));
+app.get('/config', (req, res) => res.json(configPayload()));
+app.get('/remote-config', (req, res) => res.json(configPayload()));
+
+// Consent flow
+app.get('/consent', (req, res) => res.json({ Required: false, Accepted: true, Status: 'Accepted' }));
+app.get('/consent/*', (req, res) => res.json({ Required: false, Accepted: true, Status: 'Accepted' }));
+app.post('/consent', (req, res) => res.json({ Required: false, Accepted: true, Status: 'Accepted' }));
+app.get('/user/consent', (req, res) => res.json({ Required: false, Accepted: true }));
+app.post('/user/consent', (req, res) => res.json({ Required: false, Accepted: true }));
+
+// Version / update check
+app.get('/version', (req, res) => res.json({ Version: '0.75', LatestVersion: '0.75', UpdateRequired: false, UpdateAvailable: false }));
+app.get('/version/*', (req, res) => res.json({ Version: '0.75', LatestVersion: '0.75', UpdateRequired: false, UpdateAvailable: false }));
+app.get('/update', (req, res) => res.json({ UpdateRequired: false, UpdateAvailable: false }));
+app.get('/update/*', (req, res) => res.json({ UpdateRequired: false, UpdateAvailable: false }));
+
+// Time / server time
+app.get('/time', (req, res) => res.json({ ServerTime: Math.floor(Date.now() / 1000), Utc: new Date().toISOString() }));
+app.get('/server-time', (req, res) => res.json({ ServerTime: Math.floor(Date.now() / 1000), Utc: new Date().toISOString() }));
+
+// Feature flags
+app.get('/feature-flags', (req, res) => res.json({}));
+app.get('/flags', (req, res) => res.json({}));
+
+// Perfil / inventário / loja / outros
 app.get('/user/profile', (req, res) => res.json({}));
 app.get('/user/profile/*', (req, res) => res.json({}));
 app.get('/profile', (req, res) => res.json({}));
-app.get('/user/inventory', (req, res) => res.json({ Items: [], Skins: [], Emotes: [], Colors: [] }));
-app.get('/user/inventory/*', (req, res) => res.json({ Items: [], Skins: [], Emotes: [], Colors: [] }));
-app.get('/inventory', (req, res) => res.json({ Items: [], Skins: [], Emotes: [], Colors: [] }));
+app.get('/user/inventory', (req, res) => res.json({ Items: [], Skins: sharedData.Skins || [], Emotes: sharedData.Emotes || [], Colors: sharedData.Colors || [] }));
+app.get('/user/inventory/*', (req, res) => res.json({ Items: [], Skins: sharedData.Skins || [], Emotes: sharedData.Emotes || [], Colors: sharedData.Colors || [] }));
+app.get('/inventory', (req, res) => res.json({ Items: [], Skins: sharedData.Skins || [], Emotes: sharedData.Emotes || [], Colors: sharedData.Colors || [] }));
 app.get('/offers', (req, res) => res.json([]));
 app.get('/shop', (req, res) => res.json([]));
 app.get('/events', (req, res) => res.json([]));
 app.get('/missions', (req, res) => res.json([]));
 app.get('/battlepass', (req, res) => res.json({}));
 app.get('/battle-pass', (req, res) => res.json({}));
+app.get('/stumblepass', (req, res) => res.json({}));
 app.get('/ranked', (req, res) => res.json({}));
+app.get('/tournaments', (req, res) => res.json([]));
 app.get('/friends', (req, res) => res.json([]));
 app.get('/friends/*', (req, res) => res.json([]));
 app.get('/notifications', (req, res) => res.json([]));
 app.get('/notifications/*', (req, res) => res.json([]));
+app.get('/inbox', (req, res) => res.json([]));
 app.get('/tutorial', (req, res) => res.json({ Completed: true }));
 app.post('/user/update', (req, res) => res.json({ success: true }));
 app.post('/user/refresh', (req, res) => res.json({ success: true }));
 app.get('/user/refresh', (req, res) => res.json({ success: true }));
+
+// Addressables / catálogos / downloads
+app.get('/addressables/*', (req, res) => res.json({}));
+app.get('/catalog/*', (req, res) => res.json({}));
+app.get('/bundles/*', (req, res) => res.json({}));
+app.get('/download/*', (req, res) => res.json({}));
+
+// Localization
+app.get('/localization/*', (req, res) => res.json({}));
+app.get('/localizations/*', (req, res) => res.json({}));
 
 // Health check
 app.get('/', (req, res) => {
@@ -486,7 +618,8 @@ app.get('/', (req, res) => {
     service: 'StumbleNight Backend',
     version: '0.75',
     mongo: useMongo,
-    sharedLoaded: Object.keys(sharedData).length > 0
+    sharedLoaded: Object.keys(sharedData).length > 0,
+    publicUrl: PUBLIC_URL
   });
 });
 
@@ -498,4 +631,5 @@ app.use((req, res) => {
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`StumbleNight Backend rodando na porta ${PORT}`);
+  console.log(`[URL] ${PUBLIC_URL}`);
 });
