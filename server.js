@@ -38,7 +38,7 @@ if (fs.existsSync(sharedPath)) {
     console.error('[SHARED] Erro ao ler shared.json:', err.message);
   }
 } else {
-  console.log('[AVISO] shared.json não encontrado na pasta do backend.');
+  console.log('[AVISO] shared.json não encontrado. Usando sharedData vazio.');
 }
 
 // Fallback em memória caso Mongo não esteja configurado/disponível
@@ -120,7 +120,7 @@ async function getOrCreateUser(deviceId, country) {
   }
 }
 
-// Login (POST /user/login/ e /user/login)
+// Login — AGORA RETORNA O FORMATO ESPERADO PELO JOGO: { User, RewardHash }
 async function handleLogin(req, res) {
   try {
     const { deviceId, country, hash } = req.body || {};
@@ -132,19 +132,26 @@ async function handleLogin(req, res) {
     const user = await getOrCreateUser(deviceId, country);
     console.log(`[LOGIN OK] ${user.username} (ID ${user.id}) | country=${user.country} | hashRecebido=${hash ? 'sim' : 'nao'}`);
 
+    // Estrutura de resposta compatível com o cliente do Stumble Guys
+    const userPayload = {
+      Id: user.id,
+      Username: user.username,
+      Country: user.country,
+      Trophys: user.trophys ?? 1000,
+      Crowns: user.crowns ?? 10,
+      Experience: user.experience ?? 500,
+      Gems: user.gems ?? 50000,
+      Coins: user.coins ?? 500000,
+      Banned: !!user.banned,
+      Level: user.level ?? 10,
+      SkillRating: user.skillRating ?? 1000
+    };
+
     return res.json({
-      id: user.id,
-      username: user.username,
-      country: user.country,
-      trophys: user.trophys ?? 1000,
-      crowns: user.crowns ?? 10,
-      experience: user.experience ?? 500,
-      gems: user.gems ?? 50000,
-      coins: user.coins ?? 500000,
-      banned: !!user.banned,
-      level: user.level ?? 10,
-      skillRating: user.skillRating ?? 1000
+      User: userPayload,
+      RewardHash: crypto.createHash('sha256').update(deviceId + LOGIN_SALT).digest('hex')
     });
+
   } catch (err) {
     console.error('[LOGIN ERRO]', err);
     return res.status(500).json({ error: 'Erro interno no login' });
@@ -154,13 +161,15 @@ async function handleLogin(req, res) {
 app.post('/user/login/', handleLogin);
 app.post('/user/login', handleLogin);
 
-// Shared data (usado pelo jogo para configurar loja, skins, mapas, etc.)
-app.get('/shared.json', (req, res) => res.json(sharedData));
-app.get('/shared', (req, res) => res.json(sharedData));
-app.get('/shared/*', (req, res) => {
+// Shared Data — o cliente costuma chamar /shared/:version/:type
+app.get('/shared/:version/:type', (req, res) => {
   console.log(`[SHARED] Enviando shared para ${req.originalUrl}`);
   res.json(sharedData);
 });
+
+// Mantém as outras rotas de shared para compatibilidade
+app.get('/shared.json', (req, res) => res.json(sharedData));
+app.get('/shared', (req, res) => res.json(sharedData));
 
 // Configurações de usuário / cliente (evita travar na tela de login)
 app.get('/user/configuration', (req, res) => res.json({}));
