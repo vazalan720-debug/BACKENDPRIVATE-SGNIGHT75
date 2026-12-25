@@ -3,15 +3,20 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-// Tenta carregar .env (se não tiver dotenv instalado, não quebra)
-try {
-  require('dotenv').config();
-} catch (e) {
-  console.log('[AVISO] dotenv não instalado. Usando variáveis de ambiente do sistema.');
+try { require('dotenv').config(); } catch (e) {
+  console.log('[AVISO] dotenv não instalado.');
 }
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
+
+// Normaliza barras duplas (ex: //user/login/ -> /user/login/)
+app.use((req, res, next) => {
+  if (req.url.includes('//')) {
+    req.url = req.url.replace(/\/+/g, '/');
+  }
+  next();
+});
 
 // Log de todas as requisições
 app.use((req, res, next) => {
@@ -22,12 +27,10 @@ app.use((req, res, next) => {
   next();
 });
 
-// Configurações do .env
 const PORT = process.env.PORT || 5000;
 const MONGO_URI = process.env.MONGO_URI || process.env.mongoUri || '';
 const LOGIN_SALT = process.env.LOGIN_SALT || process.env.LoginSalt || 'StumbleNightSalt075';
 
-// Carrega shared.json se existir na pasta do backend
 let sharedData = {};
 const sharedPath = path.join(__dirname, 'shared.json');
 if (fs.existsSync(sharedPath)) {
@@ -41,10 +44,7 @@ if (fs.existsSync(sharedPath)) {
   console.log('[AVISO] shared.json não encontrado. Usando sharedData vazio.');
 }
 
-// Fallback em memória caso Mongo não esteja configurado/disponível
 const memoryUsers = new Map();
-
-// MongoDB opcional
 let UserModel = null;
 let useMongo = false;
 
@@ -73,13 +73,12 @@ if (MONGO_URI) {
     UserModel = mongoose.models.User || mongoose.model('User', userSchema);
     useMongo = true;
   } catch (err) {
-    console.log('[MONGO] Mongoose não instalado ou falhou. Usando memória:', err.message);
+    console.log('[MONGO] Falhou, usando memória:', err.message);
   }
 } else {
-  console.log('[MONGO] MONGO_URI não definida no .env — usando armazenamento em memória.');
+  console.log('[MONGO] MONGO_URI ausente — usando memória.');
 }
 
-// Gera ID numérico determinístico/aleatório seguro
 function generateUserId(deviceId) {
   const hash = crypto.createHash('sha256').update(deviceId + LOGIN_SALT).digest();
   return (hash.readUInt32BE(0) % 900000) + 10000;
@@ -120,7 +119,6 @@ async function getOrCreateUser(deviceId, country) {
   }
 }
 
-// Login — AGORA RETORNA O FORMATO ESPERADO PELO JOGO: { User, RewardHash }
 async function handleLogin(req, res) {
   try {
     const { deviceId, country, hash } = req.body || {};
@@ -130,28 +128,51 @@ async function handleLogin(req, res) {
     }
 
     const user = await getOrCreateUser(deviceId, country);
-    console.log(`[LOGIN OK] ${user.username} (ID ${user.id}) | country=${user.country} | hashRecebido=${hash ? 'sim' : 'nao'}`);
+    console.log(`[LOGIN OK] ${user.username} (ID ${user.id}) | country=${user.country} | hash=${hash ? 'sim' : 'nao'}`);
 
-    // Estrutura de resposta compatível com o cliente do Stumble Guys
-    const userPayload = {
-      Id: user.id,
-      Username: user.username,
-      Country: user.country,
-      Trophys: user.trophys ?? 1000,
-      Crowns: user.crowns ?? 10,
-      Experience: user.experience ?? 500,
-      Gems: user.gems ?? 50000,
-      Coins: user.coins ?? 500000,
-      Banned: !!user.banned,
-      Level: user.level ?? 10,
-      SkillRating: user.skillRating ?? 1000
-    };
+    const gems = user.gems ?? 50000;
+    const coins = user.coins ?? 500000;
+    const balances = [
+      { Name: 'gems', Amount: gems, name: 'gems', amount: gems },
+      { Name: 'coins', Amount: coins, name: 'coins', amount: coins }
+    ];
+
+    const rewardHash = crypto.createHash('sha256').update(deviceId + LOGIN_SALT).digest('hex');
 
     return res.json({
-      User: userPayload,
-      RewardHash: crypto.createHash('sha256').update(deviceId + LOGIN_SALT).digest('hex')
-    });
+      // Campos na raiz (Core.cs e cliente nativo)
+      id: user.id,
+      username: user.username,
+      country: user.country,
+      trophys: user.trophys ?? 1000,
+      crowns: user.crowns ?? 10,
+      experience: user.experience ?? 500,
+      gems: gems,
+      coins: coins,
+      banned: !!user.banned,
+      level: user.level ?? 10,
+      skillRating: user.skillRating ?? 1000,
+      Balances: balances,
+      balances: balances,
 
+      // Objeto User (caso a 0.75 leia aninhado)
+      User: {
+        Id: user.id,
+        Username: user.username,
+        Country: user.country,
+        Trophys: user.trophys ?? 1000,
+        Crowns: user.crowns ?? 10,
+        Experience: user.experience ?? 500,
+        Gems: gems,
+        Coins: coins,
+        Banned: !!user.banned,
+        Level: user.level ?? 10,
+        SkillRating: user.skillRating ?? 1000,
+        Balances: balances,
+        balances: balances
+      },
+      RewardHash: rewardHash
+    });
   } catch (err) {
     console.error('[LOGIN ERRO]', err);
     return res.status(500).json({ error: 'Erro interno no login' });
@@ -161,24 +182,19 @@ async function handleLogin(req, res) {
 app.post('/user/login/', handleLogin);
 app.post('/user/login', handleLogin);
 
-// Shared Data — o cliente costuma chamar /shared/:version/:type
 app.get('/shared/:version/:type', (req, res) => {
-  console.log(`[SHARED] Enviando shared para ${req.originalUrl}`);
+  console.log(`[SHARED] ${req.originalUrl}`);
   res.json(sharedData);
 });
-
-// Mantém as outras rotas de shared para compatibilidade
 app.get('/shared.json', (req, res) => res.json(sharedData));
 app.get('/shared', (req, res) => res.json(sharedData));
 
-// Configurações de usuário / cliente (evita travar na tela de login)
 app.get('/user/configuration', (req, res) => res.json({}));
 app.get('/user/configuration/*', (req, res) => res.json({}));
 app.post('/user/configuration', (req, res) => res.json({}));
 app.get('/configuration', (req, res) => res.json({}));
 app.get('/config', (req, res) => res.json({}));
 
-// Health check (raiz)
 app.get('/', (req, res) => {
   res.json({
     status: 'online',
@@ -189,7 +205,6 @@ app.get('/', (req, res) => {
   });
 });
 
-// Fallback para outros endpoints não implementados ainda
 app.use((req, res) => {
   console.log(`[UNHANDLED] ${req.method} ${req.originalUrl}`);
   res.status(200).json({});
