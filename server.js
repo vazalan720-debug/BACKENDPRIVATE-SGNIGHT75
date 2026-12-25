@@ -17,11 +17,9 @@ try { require('dotenv').config(); } catch (e) {
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 
-// Normaliza barras duplas (ex: //user/login/ -> /user/login/)
+// Normaliza barras duplas
 app.use((req, res, next) => {
-  if (req.url.includes('//')) {
-    req.url = req.url.replace(/\/+/g, '/');
-  }
+  if (req.url.includes('//')) req.url = req.url.replace(/\/+/g, '/');
   next();
 });
 
@@ -39,18 +37,50 @@ const MONGO_URI = process.env.MONGO_URI || process.env.mongoUri || '';
 const LOGIN_SALT = process.env.LOGIN_SALT || process.env.LoginSalt || 'StumbleNightSalt075';
 const PHOTON_SECRET = process.env.PHOTON_SECRET || 'StumbleNightPhotonSecret075';
 
-// Carrega shared.json se existir
-let sharedData = {};
+// Shared fallback válido (evita crash se shared.json estiver vazio/corrompido)
+function defaultShared() {
+  return {
+    Version: '0.75',
+    SharedVersion: '0.75',
+    Skins: [],
+    Emotes: [],
+    Animations: [],
+    Footsteps: [],
+    VictoryAnimations: [],
+    DefeatAnimations: [],
+    Splashes: [],
+    Banners: [],
+    Badges: [],
+    Rarities: [],
+    Bundles: [],
+    Offers: [],
+    Shop: [],
+    Events: [],
+    Missions: [],
+    Abilities: [],
+    StumblePass: {},
+    Ranked: {},
+    Tournaments: []
+  };
+}
+
+let sharedData = defaultShared();
 const sharedPath = path.join(__dirname, 'shared.json');
+
 if (fs.existsSync(sharedPath)) {
   try {
-    sharedData = JSON.parse(fs.readFileSync(sharedPath, 'utf8'));
-    console.log(`[SHARED] shared.json carregado (${Object.keys(sharedData).length} chaves).`);
+    const raw = fs.readFileSync(sharedPath, 'utf8').trim();
+    if (raw.length > 0) {
+      sharedData = JSON.parse(raw);
+      console.log(`[SHARED] shared.json carregado (${Object.keys(sharedData).length} chaves).`);
+    } else {
+      console.log('[AVISO] shared.json está vazio. Usando fallback padrão.');
+    }
   } catch (err) {
-    console.error('[SHARED] Erro ao ler shared.json:', err.message);
+    console.error('[SHARED] Erro ao ler shared.json (usando fallback):', err.message);
   }
 } else {
-  console.log('[AVISO] shared.json não encontrado. Usando sharedData vazio.');
+  console.log('[AVISO] shared.json não encontrado. Usando fallback padrão.');
 }
 
 const memoryUsers = new Map();
@@ -89,30 +119,42 @@ if (MONGO_URI) {
 }
 
 function generateUserId(deviceId) {
-  const hash = crypto.createHash('sha256').update(deviceId + LOGIN_SALT).digest();
+  const hash = crypto.createHash('sha256').update(String(deviceId) + LOGIN_SALT).digest();
   return (hash.readUInt32BE(0) % 900000) + 10000;
 }
 
-async function getOrCreateUser(deviceId, country) {
+async function getOrCreateUser(deviceId, country, nativeId) {
   const cleanCountry = country || 'BR';
+  const numNativeId = nativeId ? Number(nativeId) : null;
 
   if (useMongo && UserModel) {
-    let user = await UserModel.findOne({ deviceId });
+    let query = { deviceId };
+    if (numNativeId && !Number.isNaN(numNativeId)) {
+      query = { $or: [{ deviceId }, { id: numNativeId }] };
+    }
+    let user = await UserModel.findOne(query);
     if (!user) {
       user = await UserModel.create({
         deviceId,
-        id: generateUserId(deviceId),
-        username: 'Player_' + deviceId.slice(0, 6),
+        id: (numNativeId && !Number.isNaN(numNativeId)) ? numNativeId : generateUserId(deviceId),
+        username: 'Player_' + String(deviceId).slice(0, 6),
         country: cleanCountry
       });
     }
     return user.toObject();
   } else {
-    if (!memoryUsers.has(deviceId)) {
-      memoryUsers.set(deviceId, {
+    let found = null;
+    for (const u of memoryUsers.values()) {
+      if (u.deviceId === deviceId || (numNativeId && u.id === numNativeId)) {
+        found = u;
+        break;
+      }
+    }
+    if (!found) {
+      found = {
         deviceId,
-        id: generateUserId(deviceId),
-        username: 'Player_' + deviceId.slice(0, 6),
+        id: (numNativeId && !Number.isNaN(numNativeId)) ? numNativeId : generateUserId(deviceId),
+        username: 'Player_' + String(deviceId).slice(0, 6),
         country: cleanCountry,
         trophys: 1000,
         crowns: 10,
@@ -122,9 +164,10 @@ async function getOrCreateUser(deviceId, country) {
         banned: false,
         level: 10,
         skillRating: 1000
-      });
+      };
+      memoryUsers.set(deviceId, found);
     }
-    return memoryUsers.get(deviceId);
+    return found;
   }
 }
 
@@ -137,26 +180,49 @@ function makePhotonJwt(user) {
   );
 }
 
+function buildBalances(user) {
+  const gems = user.gems ?? 50000;
+  const coins = user.coins ?? 500000;
+  return [
+    { Name: 'gems', Amount: gems, name: 'gems', amount: gems },
+    { Name: 'coins', Amount: coins, name: 'coins', amount: coins },
+    { Name: 'shards', Amount: 0, name: 'shards', amount: 0 },
+    { Name: 'tokens', Amount: 0, name: 'tokens', amount: 0 }
+  ];
+}
+
 async function handleLogin(req, res) {
   try {
-    const { deviceId, country, hash } = req.body || {};
+    const body = req.body || {};
+
+    // Aceita tanto o formato do Core.cs (minúsculo) quanto o nativo (PascalCase)
+    const deviceId =
+      body.deviceId ||
+      body.DeviceId ||
+      body.StumbleId ||
+      body.StumbleID ||
+      body.ScopelyId ||
+      body.scopelyId;
+
+    const country = body.country || body.Country || 'BR';
+    const nativeId = body.Id || body.id;
+    const hash = body.hash || body.Hash;
 
     if (!deviceId) {
+      console.log('[LOGIN 400] deviceId/DeviceId ausente:', JSON.stringify(body));
       return res.status(400).json({ error: 'deviceId obrigatório' });
     }
 
-    const user = await getOrCreateUser(deviceId, country);
-    console.log(`[LOGIN OK] ${user.username} (ID ${user.id}) | country=${user.country} | hash=${hash ? 'sim' : 'nao'}`);
+    const user = await getOrCreateUser(deviceId, country, nativeId);
+    console.log(`[LOGIN OK] ${user.username} (ID ${user.id}) | deviceId=${deviceId} | country=${user.country} | hash=${hash ? 'sim' : 'nao'}`);
 
     const gems = user.gems ?? 50000;
     const coins = user.coins ?? 500000;
-    const balances = [
-      { Name: 'gems', Amount: gems, name: 'gems', amount: gems },
-      { Name: 'coins', Amount: coins, name: 'coins', amount: coins }
-    ];
+    const balances = buildBalances(user);
 
-    const rewardHash = crypto.createHash('sha256').update(deviceId + LOGIN_SALT).digest('hex');
+    const rewardHash = crypto.createHash('sha256').update(String(deviceId) + LOGIN_SALT).digest('hex');
     const photonJwt = makePhotonJwt(user);
+    const sharedHash = crypto.createHash('sha256').update(JSON.stringify(sharedData)).digest('hex');
 
     const userObj = {
       Id: user.id,
@@ -171,7 +237,21 @@ async function handleLogin(req, res) {
       Level: user.level ?? 10,
       SkillRating: user.skillRating ?? 1000,
       Balances: balances,
-      balances: balances
+      balances: balances,
+      // Campos extras comuns para evitar NullReference no lobby
+      AvatarId: 0,
+      BannerId: 0,
+      BadgeId: 0,
+      EmoteId: 0,
+      VictoryAnimationId: 0,
+      DefeatAnimationId: 0,
+      FootstepId: 0,
+      SplashId: 0,
+      StumblePass: {},
+      Ranked: {},
+      PhotonToken: photonJwt,
+      PhotonJwt: photonJwt,
+      photonJwt: photonJwt
     };
 
     return res.json({
@@ -190,13 +270,16 @@ async function handleLogin(req, res) {
       Balances: balances,
       balances: balances,
 
-      // Objeto User aninhado
+      // Objeto User aninhado (cliente nativo)
       User: userObj,
       user: userObj,
 
       // Tokens e hashes
       RewardHash: rewardHash,
       rewardHash: rewardHash,
+      SharedHash: sharedHash,
+      sharedHash: sharedHash,
+      ServerTime: Math.floor(Date.now() / 1000),
       photonJwt: photonJwt,
       PhotonJwt: photonJwt,
       photonToken: photonJwt,
@@ -212,23 +295,50 @@ async function handleLogin(req, res) {
 app.post('/user/login/', handleLogin);
 app.post('/user/login', handleLogin);
 
-// Photon auth
+// Photon
 app.post('/photon/auth', (req, res) => {
   try {
     const authHeader = req.headers.authorization || '';
-    if (!authHeader) return res.status(401).json({ error: 'Token ausente' });
+    if (!authHeader) return res.json({ success: true });
     const token = authHeader.replace('Bearer ', '');
     if (jwt) {
       const decoded = jwt.verify(token, PHOTON_SECRET);
       console.log(`[PHOTON AUTH] ${decoded.username}`);
-      return res.json({ success: true, userId: decoded.sub });
+      return res.json({
+        success: true,
+        UserId: decoded.sub,
+        userId: decoded.sub,
+        Username: decoded.username,
+        username: decoded.username,
+        PhotonUserId: decoded.sub
+      });
     }
     return res.json({ success: true });
   } catch (err) {
-    return res.status(401).json({ error: 'Token inválido' });
+    console.log('[PHOTON AUTH] Token inválido, retornando sucesso básico.');
+    return res.json({ success: true });
   }
 });
 app.post('/photon/auth/', (req, res) => res.json({ success: true }));
+
+app.get('/photon/get', (req, res) => {
+  console.log(`[PHOTON GET] ${req.originalUrl}`);
+  res.json({
+    AppId: '00000000-0000-0000-0000-000000000000',
+    appId: '00000000-0000-0000-0000-000000000000',
+    PhotonAppId: '00000000-0000-0000-0000-000000000000',
+    VoiceAppId: '00000000-0000-0000-0000-000000000000',
+    FixedRegion: 'br',
+    Region: 'br'
+  });
+});
+app.get('/photon/get/*', (req, res) => {
+  res.json({
+    AppId: '00000000-0000-0000-0000-000000000000',
+    appId: '00000000-0000-0000-0000-000000000000',
+    PhotonAppId: '00000000-0000-0000-0000-000000000000'
+  });
+});
 
 // Shared
 app.get('/shared/:version/:type', (req, res) => {
@@ -242,19 +352,25 @@ app.get('/shared/*', (req, res) => {
 app.get('/shared.json', (req, res) => res.json(sharedData));
 app.get('/shared', (req, res) => res.json(sharedData));
 
-// Bots / Servers / Matchmaking básicos (evita erro no cliente)
+// Bots / Servers / Matchmaking
 app.get('/bots', (req, res) => res.json([]));
 app.post('/bots', (req, res) => res.json([]));
 app.get('/servers', (req, res) => res.json([]));
 app.get('/matchmaking/*', (req, res) => res.json({}));
 app.post('/matchmaking/*', (req, res) => res.json({}));
 
-// Configurações
+// Configurações / perfil / refresh
 app.get('/user/configuration', (req, res) => res.json({}));
 app.get('/user/configuration/*', (req, res) => res.json({}));
 app.post('/user/configuration', (req, res) => res.json({}));
+app.get('/user/config', (req, res) => res.json({}));
+app.get('/user/config/*', (req, res) => res.json({}));
+app.post('/user/config', (req, res) => res.json({}));
 app.get('/configuration', (req, res) => res.json({}));
 app.get('/config', (req, res) => res.json({}));
+app.post('/user/update', (req, res) => res.json({}));
+app.post('/user/refresh', (req, res) => res.json({}));
+app.get('/user/refresh', (req, res) => res.json({}));
 
 // Health check
 app.get('/', (req, res) => {
