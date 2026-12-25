@@ -3,6 +3,13 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+let jwt = null;
+try {
+  jwt = require('jsonwebtoken');
+} catch (e) {
+  console.log('[AVISO] jsonwebtoken não instalado. Rode: npm install jsonwebtoken');
+}
+
 try { require('dotenv').config(); } catch (e) {
   console.log('[AVISO] dotenv não instalado.');
 }
@@ -27,10 +34,12 @@ app.use((req, res, next) => {
   next();
 });
 
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 8080;
 const MONGO_URI = process.env.MONGO_URI || process.env.mongoUri || '';
 const LOGIN_SALT = process.env.LOGIN_SALT || process.env.LoginSalt || 'StumbleNightSalt075';
+const PHOTON_SECRET = process.env.PHOTON_SECRET || 'StumbleNightPhotonSecret075';
 
+// Carrega shared.json se existir
 let sharedData = {};
 const sharedPath = path.join(__dirname, 'shared.json');
 if (fs.existsSync(sharedPath)) {
@@ -119,6 +128,15 @@ async function getOrCreateUser(deviceId, country) {
   }
 }
 
+function makePhotonJwt(user) {
+  if (!jwt) return 'no-jwt-lib';
+  return jwt.sign(
+    { sub: String(user.id), username: user.username, userId: user.id },
+    PHOTON_SECRET,
+    { expiresIn: '24h' }
+  );
+}
+
 async function handleLogin(req, res) {
   try {
     const { deviceId, country, hash } = req.body || {};
@@ -138,9 +156,26 @@ async function handleLogin(req, res) {
     ];
 
     const rewardHash = crypto.createHash('sha256').update(deviceId + LOGIN_SALT).digest('hex');
+    const photonJwt = makePhotonJwt(user);
+
+    const userObj = {
+      Id: user.id,
+      Username: user.username,
+      Country: user.country,
+      Trophys: user.trophys ?? 1000,
+      Crowns: user.crowns ?? 10,
+      Experience: user.experience ?? 500,
+      Gems: gems,
+      Coins: coins,
+      Banned: !!user.banned,
+      Level: user.level ?? 10,
+      SkillRating: user.skillRating ?? 1000,
+      Balances: balances,
+      balances: balances
+    };
 
     return res.json({
-      // Campos na raiz (Core.cs e cliente nativo)
+      // Raiz minúscula (Core.cs do mod)
       id: user.id,
       username: user.username,
       country: user.country,
@@ -155,23 +190,18 @@ async function handleLogin(req, res) {
       Balances: balances,
       balances: balances,
 
-      // Objeto User (caso a 0.75 leia aninhado)
-      User: {
-        Id: user.id,
-        Username: user.username,
-        Country: user.country,
-        Trophys: user.trophys ?? 1000,
-        Crowns: user.crowns ?? 10,
-        Experience: user.experience ?? 500,
-        Gems: gems,
-        Coins: coins,
-        Banned: !!user.banned,
-        Level: user.level ?? 10,
-        SkillRating: user.skillRating ?? 1000,
-        Balances: balances,
-        balances: balances
-      },
-      RewardHash: rewardHash
+      // Objeto User aninhado
+      User: userObj,
+      user: userObj,
+
+      // Tokens e hashes
+      RewardHash: rewardHash,
+      rewardHash: rewardHash,
+      photonJwt: photonJwt,
+      PhotonJwt: photonJwt,
+      photonToken: photonJwt,
+      PhotonToken: photonJwt,
+      token: photonJwt
     });
   } catch (err) {
     console.error('[LOGIN ERRO]', err);
@@ -182,19 +212,51 @@ async function handleLogin(req, res) {
 app.post('/user/login/', handleLogin);
 app.post('/user/login', handleLogin);
 
+// Photon auth
+app.post('/photon/auth', (req, res) => {
+  try {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader) return res.status(401).json({ error: 'Token ausente' });
+    const token = authHeader.replace('Bearer ', '');
+    if (jwt) {
+      const decoded = jwt.verify(token, PHOTON_SECRET);
+      console.log(`[PHOTON AUTH] ${decoded.username}`);
+      return res.json({ success: true, userId: decoded.sub });
+    }
+    return res.json({ success: true });
+  } catch (err) {
+    return res.status(401).json({ error: 'Token inválido' });
+  }
+});
+app.post('/photon/auth/', (req, res) => res.json({ success: true }));
+
+// Shared
 app.get('/shared/:version/:type', (req, res) => {
+  console.log(`[SHARED] ${req.originalUrl}`);
+  res.json(sharedData);
+});
+app.get('/shared/*', (req, res) => {
   console.log(`[SHARED] ${req.originalUrl}`);
   res.json(sharedData);
 });
 app.get('/shared.json', (req, res) => res.json(sharedData));
 app.get('/shared', (req, res) => res.json(sharedData));
 
+// Bots / Servers / Matchmaking básicos (evita erro no cliente)
+app.get('/bots', (req, res) => res.json([]));
+app.post('/bots', (req, res) => res.json([]));
+app.get('/servers', (req, res) => res.json([]));
+app.get('/matchmaking/*', (req, res) => res.json({}));
+app.post('/matchmaking/*', (req, res) => res.json({}));
+
+// Configurações
 app.get('/user/configuration', (req, res) => res.json({}));
 app.get('/user/configuration/*', (req, res) => res.json({}));
 app.post('/user/configuration', (req, res) => res.json({}));
 app.get('/configuration', (req, res) => res.json({}));
 app.get('/config', (req, res) => res.json({}));
 
+// Health check
 app.get('/', (req, res) => {
   res.json({
     status: 'online',
@@ -205,6 +267,7 @@ app.get('/', (req, res) => {
   });
 });
 
+// Fallback
 app.use((req, res) => {
   console.log(`[UNHANDLED] ${req.method} ${req.originalUrl}`);
   res.status(200).json({});
